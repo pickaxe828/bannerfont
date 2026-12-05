@@ -1,0 +1,104 @@
+name: Release font
+
+# Publishes the highres font to GitHub Releases on an intentional vX.Y.Z tag.
+# See docs/adr/0001-release-version-and-assets.md. Pushes to main are handled
+# by build-font.yml and only produce temporary artifacts.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  VARIANT: highres
+  MC_VERSION: "1.21.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UV_LOCKED: "true"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libharfbuzz-bin libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          uv sync --locked
+
+      - name: Check types
+        run: pnpm typecheck
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build font and run font tests
+        run: pnpm bannerfont build --quality high --mc-version "$MC_VERSION"
+
+      - name: Name release assets
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="bannerfont_${VARIANT}_mc${MC_VERSION}_v${version}"
+          mkdir release
+          cp build/Font.ttf "release/${base}.ttf"
+          (cd build/web && zip -r "../../release/${base}_web.zip" .)
+          ls -l release
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Font variant: ${VARIANT}. Minecraft input: ${MC_VERSION}.
+
+          - \`.ttf\`: all colour formats (COLRv1, COLRv0, OpenType-SVG, sbix), for installing.
+          - \`_web.zip\`: web fonts (\`.woff2\`), \`BannerFont.css\` and \`index.html\`."
